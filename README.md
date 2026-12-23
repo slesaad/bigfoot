@@ -91,6 +91,15 @@ The exact version stays in `data/private/`, which is gitignored. The limits are 
 STATE_MIN_PLACES = 2  # backend/data_generator.py
 ```
 
+**Adding a later export**: put your first export at `data/Timeline-new.json`, then add each later one with:
+
+```bash
+python add_export.py path/to/export.json
+python data_generator.py
+```
+
+Only what is newer than the current file is added, so the export can be full or partial and corrections you made by hand are kept. The previous file is backed up to `data/private/`.
+
 ### Step IV: Configure (optional)
 
 `config.json` controls map center, zoom, layer colors, and the Stadia Maps API key. Colors/radius/opacity for each layer are all driven from there. The bundled Stadia key is domain-restricted — create your own at [Stadia Maps](https://client.stadiamaps.com/dashboard/) and replace `stadiaApiKey`.
