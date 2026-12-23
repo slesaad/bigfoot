@@ -103,6 +103,11 @@ def _parse_latlng(s):
     return float(nums[0]), float(nums[1])
 
 
+def _location_latlng(loc):
+    """(lat, lng) of an Android {"latLng": "lat°, lng°"} or iPhone "geo:lat,lng"."""
+    return _parse_latlng(loc.get('latLng') if isinstance(loc, dict) else loc)
+
+
 def _to_e7(x):
     return int(round(x * 1e7))
 
@@ -148,7 +153,7 @@ def generate_new_format(data):
         if visit := seg.get('visit'):
             top = visit.get('topCandidate', {})
             loc = top.get('placeLocation', {})
-            ll = _parse_latlng(loc.get('latLng'))
+            ll = _location_latlng(loc)
             if ll:
                 lat, lng = ll
                 key = top.get('placeId') or (round(lat, 4), round(lng, 4))
@@ -164,10 +169,11 @@ def generate_new_format(data):
             continue
 
         if activity := seg.get('activity'):
-            atype = activity.get('topCandidate', {}).get('type')
-            start_ll = _parse_latlng(activity.get('start', {}).get('latLng'))
-            end_ll = _parse_latlng(activity.get('end', {}).get('latLng'))
-            distance = activity.get('distanceMeters') or 0
+            # iPhone writes "in passenger vehicle", and distances as strings.
+            atype = (activity.get('topCandidate', {}).get('type') or '').upper().replace(' ', '_')
+            start_ll = _location_latlng(activity.get('start'))
+            end_ll = _location_latlng(activity.get('end'))
+            distance = float(activity.get('distanceMeters') or 0)
             if not (start_ll and end_ll):
                 continue
 
