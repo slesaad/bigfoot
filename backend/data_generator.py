@@ -9,6 +9,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from public_data import build_public
+
 
 ROAD_TRIP_TYPES = {
     'IN_BUS',
@@ -26,8 +28,6 @@ FLIGHT_MIN_METERS = 50_000
 MAPBOX_MAX_WAYPOINTS = 25
 MAPBOX_DIRECTIONS_URL = "https://api.mapbox.com/directions/v5/mapbox/driving/{coords}"
 MAPBOX_GEOCODE_URL = "https://api.mapbox.com/geocoding/v5/mapbox.places/{lng},{lat}.json"
-# Round coords to ~110m before caching so near-identical endpoints share a name.
-GEOCODE_PRECISION = 3
 # "simplified" ≈ 1 point / ~11m at equator — indistinguishable from "full" at
 # typical zoom but ~5-10× smaller output. Participates in the cache key so
 # flipping this value invalidates stale entries automatically.
@@ -312,7 +312,7 @@ def _waypoints_cache_key(pts):
 
 
 def _load_route_cache(path):
-    """Seed cache from existing road_trips.json so reruns don't re-call Mapbox."""
+    """Seed cache from the exact road_trips.json so reruns don't re-call Mapbox."""
     if not os.path.isfile(path):
         return {}
     try:
@@ -381,80 +381,45 @@ def resolve_route_geometries(road_trips, output_path, mapbox_token):
 
 
 def _reverse_geocode(lat, lng, token):
-    """Return a human place name for (lat, lng) via Mapbox; None on failure."""
+    """Return {name, lat, lng} of the town at (lat, lng) via Mapbox.
+
+    Returns None when there is no town there; raises on request failure.
+    """
     url = MAPBOX_GEOCODE_URL.format(lng=lng, lat=lat)
     qs = urllib.parse.urlencode({
         "access_token": token,
         "types": "place,locality,region,country",
         "limit": 1,
     })
-    try:
-        with urllib.request.urlopen(f"{url}?{qs}", timeout=20) as resp:
-            body = json.load(resp)
-    except (urllib.error.URLError, TimeoutError) as e:
-        print(f"  geocode error: {e}")
-        return None
+    with urllib.request.urlopen(f"{url}?{qs}", timeout=20) as resp:
+        body = json.load(resp)
     feats = body.get("features") or []
     if not feats:
         return None
-    return feats[0].get("place_name")
+    lng, lat = feats[0]["center"]
+    return {"name": feats[0].get("place_name"), "lat": lat, "lng": lng}
 
 
-def _geocode_key(lat, lng):
-    return (round(lat, GEOCODE_PRECISION), round(lng, GEOCODE_PRECISION))
+class TownGeocoder:
+    """Callable (lat, lng) -> town, cached on disk between runs."""
 
+    def __init__(self, path, token):
+        self.path = path
+        self.token = token
+        self.cache = {}
+        if os.path.isfile(path):
+            with open(path) as f:
+                self.cache = json.load(f)
 
-def _load_geocode_cache(paths):
-    """Seed cache from existing outputs' startPlace/endPlace fields."""
-    cache = {}
-    for path in paths:
-        if not os.path.isfile(path):
-            continue
-        try:
-            existing = json.load(open(path))
-        except (json.JSONDecodeError, OSError):
-            continue
-        for item in existing:
-            for loc_key, place_key in (("startLocation", "startPlace"),
-                                       ("endLocation", "endPlace")):
-                name = item.get(place_key)
-                if not name:
-                    continue
-                loc = item.get(loc_key) or {}
-                if "latitudeE7" not in loc or "longitudeE7" not in loc:
-                    continue
-                cache[_geocode_key(loc["latitudeE7"] / 1e7,
-                                   loc["longitudeE7"] / 1e7)] = name
-    return cache
+    def __call__(self, lat, lng):
+        key = f"{lat},{lng}"
+        if key not in self.cache:
+            self.cache[key] = _reverse_geocode(lat, lng, self.token)
+        return self.cache[key]
 
-
-def resolve_place_names(items, cache, mapbox_token, label):
-    """Attach startPlace/endPlace via Mapbox reverse geocoding, cache deduped."""
-    hits = misses = fails = 0
-
-    def place_for(loc):
-        nonlocal hits, misses, fails
-        lat = loc["latitudeE7"] / 1e7
-        lng = loc["longitudeE7"] / 1e7
-        key = _geocode_key(lat, lng)
-        if key in cache:
-            hits += 1
-            return cache[key]
-        name = _reverse_geocode(lat, lng, mapbox_token)
-        if name is None:
-            fails += 1
-            return None
-        cache[key] = name
-        misses += 1
-        time.sleep(0.05)
-        return name
-
-    for i, item in enumerate(items):
-        item["startPlace"] = place_for(item["startLocation"])
-        item["endPlace"] = place_for(item["endLocation"])
-        if (i + 1) % 50 == 0:
-            print(f"  {label} {i + 1}/{len(items)} (hits={hits} misses={misses} fails={fails})")
-    print(f"  {label} done: hits={hits} misses={misses} fails={fails}")
+    def save(self):
+        with open(self.path, 'w') as f:
+            json.dump(self.cache, f)
 
 
 def _point_in_ring(x, y, ring):
@@ -566,22 +531,26 @@ if __name__ == "__main__":
             "(MAPBOX_TOKEN=pk.xxx python3 data_generator.py) or add it to "
             "backend/.env."
         )
+    # Exact output, gitignored. Doubles as the route cache for later runs.
+    private_dir = os.path.join(data_dir, "private")
+    os.makedirs(private_dir, mode=0o700, exist_ok=True)
+
     print("Resolving road trip geometries via Mapbox Directions...")
     resolve_route_geometries(
         road_trips,
-        os.path.join(data_dir, "road_trips.json"),
+        os.path.join(private_dir, "road_trips.json"),
         mapbox_token,
     )
+    save(private_dir, places, flights, road_trips)
 
-    print("Resolving place names via Mapbox Geocoding...")
-    geocode_cache = _load_geocode_cache([
-        os.path.join(data_dir, "road_trips.json"),
-        os.path.join(data_dir, "flights.json"),
-    ])
-    resolve_place_names(road_trips, geocode_cache, mapbox_token, "road trips")
-    resolve_place_names(flights, geocode_cache, mapbox_token, "flights")
-
-    save(data_dir, places, flights, road_trips)
+    print("Reducing to towns and big trips...")
+    geocode = TownGeocoder(os.path.join(private_dir, "towns.json"), mapbox_token)
+    try:
+        public = build_public(places, flights, road_trips, geocode)
+    finally:
+        geocode.save()
+    save(data_dir, *public)
+    print("public: places={} flights={} road_trips={}".format(*map(len, public)))
 
     # Auto-derive visitedStates.json from places (point-in-polygon against
     # us-states.json). Replaces manual maintenance. Tune STATE_MIN_PLACES up

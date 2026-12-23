@@ -7,3 +7,5 @@ env/
 data/Timeline.json
 data/Timeline-new.json
 data/location_history/
+data/private/
+timeline-export-*.json

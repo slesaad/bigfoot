@@ -19,6 +19,10 @@ const hexToRgba = (hex, alpha = 1) => {
   ];
 };
 
+// Read the year from the string: `new Date("2023-01")` is UTC midnight, which is
+// still 2022 in American time zones.
+const yearFromIso = (iso) => (iso ? parseInt(iso.slice(0, 4), 10) : NaN);
+
 const hslToRgba = (h, s, l, a = 1) => {
   s /= 100; l /= 100;
   const c = (1 - Math.abs(2 * l - 1)) * s;
@@ -108,7 +112,7 @@ Promise.all([
   const FLIGHT_SATURATION = 40; // 0 = grey, 100 = neon
   const FLIGHT_LIGHTNESS = 60;  // 50 = mid, higher = paler
 
-  const flightYears = flights.map(f => new Date(f.startTime).getFullYear())
+  const flightYears = flights.map(f => yearFromIso(f.startTime))
     .filter(y => !Number.isNaN(y));
   const fMin = flightYears.length ? Math.min(...flightYears) : 0;
   const fMax = flightYears.length ? Math.max(...flightYears) : 0;
@@ -119,7 +123,7 @@ Promise.all([
   };
   const flightColorFor = (f) =>
     hslToRgba(
-      flightHueFor(new Date(f.startTime).getFullYear()),
+      flightHueFor(yearFromIso(f.startTime)),
       FLIGHT_SATURATION,
       FLIGHT_LIGHTNESS,
     );
@@ -143,7 +147,8 @@ Promise.all([
     Object.keys(visibility).forEach(k => { visibility[k] = requested.has(k); });
   }
 
-  // ?flight=YYYY-MM-DD / ?trip=YYYY-MM-DD — prefix match on startTime. Matched
+  // ?flight=YYYY-MM / ?trip=YYYY-MM — prefix match on startTime. A spec finer
+  // than the data (a day, when only months are known) matches its month. Matched
   // items render bright; unmatched ones dim. Map auto-fits to the matches on
   // load (unless ?view= overrides). Shareable deep-links for a specific trip.
   // Ranges use `a..b` (e.g. `?flight=2023-08..2023-10`).
@@ -157,11 +162,11 @@ Promise.all([
       if (!a || !b) return false;
       // Compare at the coarser endpoint's resolution so YYYY, YYYY-MM,
       // YYYY-MM-DD all compare sanely (ISO dates are lexicographic).
-      const len = Math.min(a.length, b.length);
+      const len = Math.min(a.length, b.length, startTime.length);
       const prefix = startTime.slice(0, len);
       return prefix >= a.slice(0, len) && prefix <= b.slice(0, len);
     }
-    return startTime.startsWith(spec);
+    return startTime.startsWith(spec.slice(0, startTime.length));
   };
   const isHlFlight = (f) => dateMatches(f.startTime, highlightFlight);
   const isHlTrip = (t) => dateMatches(t.startTime, highlightTrip);
@@ -177,12 +182,12 @@ Promise.all([
   const allStartYears = [...roadTrips, ...flights]
     .map(x => x.startTime)
     .filter(Boolean)
-    .map(t => new Date(t).getFullYear());
+    .map(yearFromIso);
   const minYear = allStartYears.length ? Math.min(...allStartYears) : null;
   const maxYear = allStartYears.length ? Math.max(...allStartYears) : null;
   let fromYear = minYear;
   let toYear = maxYear;
-  const yearOf = (x) => x.startTime ? new Date(x.startTime).getFullYear() : null;
+  const yearOf = (x) => x.startTime ? yearFromIso(x.startTime) : null;
   const withinYear = (x) => {
     const y = yearOf(x);
     return y === null || (y >= fromYear && y <= toYear);
@@ -192,7 +197,7 @@ Promise.all([
   const tripPath = t =>
     t.geometry && t.geometry.length >= 2
       ? t.geometry
-      : t.waypointPath.waypoints.map(w => fromE7(w.latE7, w.lngE7));
+      : [t.startLocation, t.endLocation].map(l => fromE7(l.latitudeE7, l.longitudeE7));
   const flightSrc = f => fromE7(f.startLocation.latitudeE7, f.startLocation.longitudeE7);
   const flightTgt = f => fromE7(f.endLocation.latitudeE7, f.endLocation.longitudeE7);
   const tripWeight = vizConfig.routes.styles[0].weight;
@@ -248,12 +253,8 @@ Promise.all([
         return ys.some(y => y >= fromYear && y <= toYear);
       }),
       getPosition: f => f.geometry.coordinates,
-      // Radius scales with visit count (sqrt = area linear in count), capped
-      // so a 1000-visit home doesn't swallow the map.
-      getRadius: f => {
-        const count = f.properties?.count || 1;
-        return vizConfig.points.radius * Math.min(4, Math.sqrt(count));
-      },
+      // `size` is a class from 1 (passed through) to 3 (visited often).
+      getRadius: f => vizConfig.points.radius * (0.4 + 0.4 * (f.properties?.size || 1)),
       radiusUnits: 'pixels',
       stroked: false,
       getFillColor: placesColor,
@@ -263,11 +264,10 @@ Promise.all([
     ];
   };
 
-  const formatDate = (iso) => {
-    if (!iso) return '';
-    const d = new Date(iso);
-    return isNaN(d) ? '' : d.toISOString().slice(0, 10);
-  };
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  // "2023-08" -> "Aug 2023"
+  const formatMonth = (iso) =>
+    iso ? `${MONTHS[parseInt(iso.slice(5, 7), 10) - 1]} ${iso.slice(0, 4)}` : '';
   const formatKm = (m) => `${Math.round((m || 0) / 1000).toLocaleString()} km`;
   const prettyActivity = (t) =>
     (t || '').toLowerCase().replaceAll('_', ' ');
@@ -288,8 +288,8 @@ Promise.all([
   const getTooltip = ({ object, layer }) => {
     if (!object) return null;
     if (layer.id === 'road-trips' || layer.id === 'flights') {
-      const start = formatDate(object.startTime);
-      const end = formatDate(object.endTime);
+      const start = formatMonth(object.startTime);
+      const end = formatMonth(object.endTime);
       const range = start === end ? start : `${start} → ${end}`;
       const title = layer.id === 'flights' ? 'Flight' : 'Road trip';
       const places = object.startPlace && object.endPlace

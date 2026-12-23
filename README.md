@@ -8,11 +8,11 @@ Bigfoot is a web app that traces the places you've been to, your road trips, and
 
 ## Features
 
-- scatter of every place visited.
-- Road trips rendered as actual driving routes (via Mapbox Directions, cached on disk).
+- A dot for every town visited.
+- Big road trips rendered as actual driving routes (via Mapbox Directions, cached on disk).
 - Flights as great-circle arcs.
 - US states you've visited shaded red (auto-derived from places).
-- Hover tooltips on road trips and flights with start → end place names, date, distance.
+- Hover tooltips on road trips and flights with start → end place names, month, distance.
 - Click legend rows to toggle layers on/off.
 - Sun/moon toggle for dark/light basemap.
 - Intro fly-in animation on load.
@@ -58,13 +58,22 @@ python data_generator.py
 cd ..
 ```
 
-First run makes ~400 Mapbox Directions calls and ~600 Geocoding calls (well inside the free tier). Results are cached inline in `data/road_trips.json` and `data/flights.json`, so subsequent runs are nearly free.
+First run makes one Mapbox Directions call per road trip and one Geocoding call per ~5 km area visited (well inside the free tier). Results are cached in `data/private/`, so subsequent runs are nearly free.
 
 Outputs:
-- `data/places.json` — GeoJSON points of every visit.
-- `data/flights.json` — flights with start/end coords, place names, distance, dates.
-- `data/road_trips.json` — road trips with cached driving geometry, place names, distance, dates.
+- `data/places.json` — one GeoJSON point per town, with the years visited and a dot size.
+- `data/flights.json` — flights from town to town, with place names, rounded distance, month.
+- `data/road_trips.json` — big road trips from town to town, with driving geometry, place names, rounded distance, month.
 - `visitedStates.json` — auto-derived from places via point-in-polygon against `us-states.json`.
+
+These files are public once deployed, so `backend/public_data.py` reduces the exact history to what the map shows:
+
+- Places within 25 km of each other become one dot at a town center.
+- Road trips are kept if they are at least 150 km long, or happen entirely more than 150 km from home (the most visited town).
+- Routes are cut within 30 km of their end towns and of frequently visited towns. Repeat trips between two towns share one line.
+- Dates are reduced to the month. Visit counts are reduced to three dot sizes.
+
+The exact version stays in `data/private/`, which is gitignored. The limits are constants at the top of `public_data.py`. Run its tests with `python -m unittest` from `backend/`.
 
 **Tuning visited states**: a state counts as "visited" if you have at least `STATE_MIN_PLACES` distinct places inside it (near-duplicate coordinates within ~110 m are deduped first). The default is `2` in `backend/data_generator.py`, which filters out one-off pings (e.g. a single airport check-in during a layover). Set to `1` to count every state with any recorded visit, or bump higher (`5`, `10`) to only show states where you actually spent meaningful time:
 
@@ -94,9 +103,8 @@ The viz reads three query params so you can deep-link, embed, or share focused v
 - `?view=LAT,LNG,ZOOM` — overrides `config.json`'s center/zoom (and the intro flyTo target). Example: `?view=38.9,-77.0,7` frames DC at zoom 7.
 - `?animate=1` — on load, auto-plays the year slider from the earliest year to the latest, pauses, and loops. Clicking either slider thumb stops it. Pass a number to override ms-per-year (e.g. `?animate=800` for faster).
 - `?parent=https://blog.example.com` — allowlist for postMessage control (see Embedding section). Comma-separate for multiple origins.
-- `?flight=YYYY-MM-DD` or `?trip=YYYY-MM-DD` — highlights flights/road trips by date. Matches render bright white at 2.5× width; everything else dims to 15% alpha. The map auto-fits to the highlight (unless `?view=` overrides). Accepts:
-  - Single day: `?flight=2023-08-14`
-  - Month: `?flight=2023-08`
+- `?flight=YYYY-MM` or `?trip=YYYY-MM` — highlights flights/road trips by month. Matches render bright white at 2.5× width; everything else dims to 15% alpha. The map auto-fits to the highlight (unless `?view=` overrides). Accepts:
+  - Month: `?flight=2023-08` (a day such as `2023-08-14` matches its whole month)
   - Year: `?flight=2023`
   - Range: `?flight=2023-08..2023-10` (August through October 2023), `?trip=2019..2021` (three-year span)
 
@@ -168,7 +176,7 @@ window.addEventListener('message', (e) => {
 
 ## Deploying to GitHub Pages
 
-Fork the repo, follow the steps above, and push the generated data (`flights.json`, `places.json`, `road_trips.json`, `visitedStates.json`, `config.json`). **Do not push your `Timeline.json`** — it contains precise location history. It's gitignored by default; keep it that way.
+Fork the repo, follow the steps above, and push the generated data (`flights.json`, `places.json`, `road_trips.json`, `visitedStates.json`, `config.json`). **Do not push your `Timeline.json` or `data/private/`** — they contain precise location history. They're gitignored by default; keep it that way.
 
 Enable GitHub Pages in repo Settings. You'll have the site at `username.github.io/bigfoot`.
 
